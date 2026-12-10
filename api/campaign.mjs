@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { screenAd } from "../lib/rank.mjs";
+import { screenAd, reviewCampaign } from "../lib/rank.mjs";
 import { canon } from "../lib/receipts.mjs";
 
 const root = process.cwd();
@@ -41,6 +41,27 @@ export default async function handler(req, res) {
   const now = Date.now(); const h = (hits.get(ip) || []).filter((t) => now - t < 60000);
   if (h.length >= 6) return res.status(429).end(JSON.stringify({ error: "Too many drafts. Try again in a minute." }));
   hits.set(ip, [...h, now]);
+
+  if (process.env.SERV_GRAPHS !== "0") {
+    let rv;
+    try { rv = await reviewCampaign({ brand, offerId: offer.id, listedIds: offers.map((o) => o.id), ad, price, budget, split: camp.split }); }
+    catch { return res.status(502).end(JSON.stringify({ error: "SERV did not answer in time. Please try again." })); }
+    const status = rv.prompt_guard ? "refused_ad" : rv.status;
+    const ok = status === "ready_to_fund";
+    const draft = signed({
+      type: "campaign_draft",
+      id: "draft-" + crypto.createHash("sha256").update(brand + ad + offer.id + price + budget + now).digest("hex").slice(0, 10),
+      brand, offer: offer.id, seller: offer.seller, ad, status,
+      screen: { blocked: !ok, prompt_guard: rv.prompt_guard, label: rv.label, why: rv.why, errors: rv.errors },
+      price_per_view_usd: price, budget_usd: budget, max_verified_views: rv.max_verified_views, max_spend_usd: rv.max_spend_usd,
+      per_view: rv.per_view, totals_if_fully_spent: rv.totals_if_fully_spent, note: rv.note,
+      you_pay_only_when: camp.billable_view_rule,
+      payment: ok ? { protocol: "x402 (kite-x402-hono)", endpoint: "/v1/consider", network: "Kite (eip155:2366 mainnet / eip155:2368 testnet)", per_view_usd: price } : null,
+      serv_graph: { id: rv.meta.graph, run: rv.meta.id, ms: rv.meta.ms },
+      issued_at: new Date(now).toISOString(),
+    });
+    return res.status(200).end(JSON.stringify(draft));
+  }
 
   let screen;
   try { screen = await screenAd(ad); }
